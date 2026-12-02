@@ -2,6 +2,7 @@
 
 import json
 from src.observability.tracing import traceable
+from src.observability.business_usage import generate_as
 
 
 def web_turns(messages: list[dict], limit: int = 3) -> list[dict]:
@@ -31,7 +32,7 @@ async def answer_from_web_context(repository, llm, user_id: str, session_id: str
         f"记录 {index}：问题：{turn['question']}\n回答：{turn['answer']}"
         for index, turn in enumerate(turns, 1)
     )
-    verdict = await llm.generate(f"""
+    verdict = await generate_as(llm, f"""
 判断当前问题能否只根据同一会话里已保存的联网回答来回答。
 当前问题：{question}
 {excerpts}
@@ -39,7 +40,7 @@ async def answer_from_web_context(repository, llm, user_id: str, session_id: str
 不能使用模型常识。只返回 JSON：
 {{"supported": false, "index": 0, "quote": ""}}
 或 {{"supported": true, "index": 1, "quote": "对应回答中的连续原文摘录"}}。
-""".strip())
+""".strip(), 'web_context')
     try:
         result = json.loads(verdict.content.strip())
         index = result["index"]
@@ -51,13 +52,13 @@ async def answer_from_web_context(repository, llm, user_id: str, session_id: str
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
     turn = turns[index - 1]
-    response = await llm.generate(f"""
+    response = await generate_as(llm, f"""
 只依据这条先前联网回答，回答当前问题。不得补充其中没有的事实。
 先前问题：{turn['question']}
 先前回答：{turn['answer']}
 当前问题：{question}
 如果资料仍不足，直接说资料不足。
-""".strip())
+""".strip(), 'web_context')
     answer = response.content.strip()
     if not answer:
         return None

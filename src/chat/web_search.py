@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from openai import AsyncOpenAI
 from src.observability.tracing import traceable, wrap_openai
+from src.observability.business_usage import observe
 
 
 class WebSearchUnavailable(Exception):
@@ -19,14 +20,14 @@ class WebSearchService:
     @traceable(name="web_search", run_type="chain",
                process_inputs=lambda inputs: {"question": inputs.get("question")})
     async def search(self, question: str) -> dict:
-        response = await self.client.responses.create(
+        response = await observe(lambda: self.client.responses.create(
             model=self.model,
             tools=[{"type": "web_search", "search_context_size": "low"}],
             tool_choice="required",
             include=["web_search_call.action.sources"],
             input=question,
             store=False,
-        )
+        ), fallback_type='web_search', response_api=True)
         answer = response.output_text or ""
         citations = []
         sources = []

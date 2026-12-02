@@ -9,6 +9,7 @@ x-app: &app
     QDRANT_URL: http://qdrant:6333
   volumes:
     - uploads_data:/app/data/uploads
+    - business_usage_data:/app/.runtime/business-usage
   restart: unless-stopped
 
 services:
@@ -96,6 +97,7 @@ services:
         condition: service_healthy
 
 volumes:
+  business_usage_data:
   mysql_data:
   qdrant_data:
   redis_data:

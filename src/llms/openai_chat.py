@@ -1,8 +1,11 @@
 import time
+import asyncio
+from openai import APIError, APITimeoutError
 from openai import AsyncOpenAI
 from .base import BaseLLM
 from .answer import LLMAnswer
 from src.observability.tracing import wrap_openai
+from src.observability.business_usage import observe, enabled, new_call, safe_model, tokens, submit
 
 
 class OpenAIChatLLM(BaseLLM):
@@ -30,9 +33,9 @@ class OpenAIChatLLM(BaseLLM):
     async def generate(self, prompt: str) -> LLMAnswer:
         start_time = time.time()
 
-        response = await self.client.chat.completions.create(
+        response = await observe(lambda: self.client.chat.completions.create(
             **self._request_options(prompt)
-        )
+        ))
 
         elapsed = time.time() - start_time
 
@@ -58,11 +61,33 @@ class OpenAIChatLLM(BaseLLM):
         """
         async generator: 边生成边 yield chunk
         """
-        stream = await self.client.chat.completions.create(
-            **self._request_options(prompt),
-            stream=True  # 启用流式响应
-        )
-
-        async for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+        event = new_call('stream_answer') if enabled() else None
+        started = time.perf_counter()
+        stream = None
+        completed = False
+        try:
+            stream = await self.client.chat.completions.create(
+                **self._request_options(prompt), stream=True
+            )
+            async for chunk in stream:
+                if event:
+                    event['modelId'] = safe_model(getattr(chunk, 'model', None)) or event['modelId']
+                    usage = getattr(chunk, 'usage', None)
+                    if usage is not None:
+                        event['inputTokens'] = tokens(getattr(usage, 'prompt_tokens', None))
+                        event['outputTokens'] = tokens(getattr(usage, 'completion_tokens', None))
+                if chunk.choices and chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
+            completed = True
+        except BaseException as exc:
+            if event and not isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+                event['errorType'] = 'timeout' if isinstance(exc, (APITimeoutError, TimeoutError)) else ('provider_error' if isinstance(exc, APIError) else 'unexpected_error')
+            else:
+                event = None
+            raise
+        finally:
+            if event:
+                if completed:
+                    event['status'], event['errorType'] = 'success', None
+                event['latencyMs'] = min(1000000000, max(0, round((time.perf_counter() - started) * 1000)))
+                submit(event)

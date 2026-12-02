@@ -6,6 +6,7 @@ from .rewriter import BaseQueryRewriter
 from src.rag.rag_core import RAGCore
 from ..llms.openai_chat import OpenAIChatLLM
 from src.utils.query_subject import mentioned_dynasties
+from src.observability.business_usage import generate_as
 
 
 class LLMQueryRewriter(BaseQueryRewriter):
@@ -45,7 +46,7 @@ class LLMQueryRewriter(BaseQueryRewriter):
             只输出问题正文，不要输出标签、占位符、解释或答案。
         """
 
-        result = await self.llm.generate(prompt)
+        result = await generate_as(self.llm, prompt, 'query_rewrite')
         rewritten = result.content.strip()
 
         # 模型有时把输出示例原样返回，不能将占位符送入检索。
