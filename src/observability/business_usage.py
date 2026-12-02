@@ -36,9 +36,13 @@ def kind(value):
         call_type.reset(token)
 
 
-def enabled():
-    return (business_request.get() and os.getenv('HUB_BUSINESS_USAGE_ENABLED', '').lower() in ('1', 'true', 'yes')
+def configured():
+    return (os.getenv('HUB_BUSINESS_USAGE_ENABLED', '').lower() in ('1', 'true', 'yes')
             and os.getenv('HUB_BUSINESS_USAGE_PROVIDER') in ('openai', 'deepseek'))
+
+
+def enabled():
+    return business_request.get() and configured()
 
 
 def new_call(kind_name):
@@ -58,6 +62,26 @@ def tokens(value):
     return value if type(value) is int and 0 <= value <= 1000000000 else None
 
 
+def capture_response(event, response, response_api=False):
+    """Untrusted provider metadata must never change business behaviour."""
+    try:
+        event['modelId'] = safe_model(getattr(response, 'model', None)) or event['modelId']
+        metadata = getattr(response, 'usage', None)
+        if metadata is not None:
+            event['inputTokens'] = tokens(getattr(metadata, 'input_tokens' if response_api else 'prompt_tokens', None))
+            event['outputTokens'] = tokens(getattr(metadata, 'output_tokens' if response_api else 'completion_tokens', None))
+    except Exception:
+        logger.warning('Business usage metadata unavailable.')
+
+
+def finish(event, started):
+    try:
+        event['latencyMs'] = min(1000000000, max(0, round((time.perf_counter() - started) * 1000)))
+        submit(event)
+    except Exception:
+        logger.warning('Business usage metadata could not be submitted.')
+
+
 async def observe(invoke, fallback_type='answer_generation', response_api=False):
     """Record a single provider request, without changing its return or exception."""
     if not enabled():
@@ -66,10 +90,7 @@ async def observe(invoke, fallback_type='answer_generation', response_api=False)
     started = time.perf_counter()
     try:
         response = await invoke()
-        event['modelId'] = safe_model(getattr(response, 'model', None))
-        usage = getattr(response, 'usage', None)
-        event['inputTokens'] = tokens(getattr(usage, 'input_tokens' if response_api else 'prompt_tokens', None))
-        event['outputTokens'] = tokens(getattr(usage, 'output_tokens' if response_api else 'completion_tokens', None))
+        capture_response(event, response, response_api)
         event['status'], event['errorType'] = 'success', None
         return response
     except BaseException as exc:
@@ -85,8 +106,7 @@ async def observe(invoke, fallback_type='answer_generation', response_api=False)
         raise
     finally:
         if event is not None:
-            event['latencyMs'] = min(1000000000, max(0, round((time.perf_counter() - started) * 1000)))
-            submit(event)
+            finish(event, started)
 
 
 async def generate_as(llm, prompt, name):
@@ -191,13 +211,20 @@ def _worker():
             logger.warning('Business usage enqueue or delivery failed; check local outbox and configuration.')
 
 
-def submit(event):
+def start_sender():
     global _started
     try:
         with _lock:
             if not _started:
                 threading.Thread(target=_worker, name='business-usage', daemon=True).start()
                 _started = True
+    except Exception:
+        logger.warning('Business usage sender could not be started.')
+
+
+def submit(event):
+    try:
+        start_sender()
         _events.put_nowait(event)
     except Exception:
         logger.warning('Business usage in-memory queue unavailable or full.')

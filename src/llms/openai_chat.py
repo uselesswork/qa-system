@@ -5,7 +5,7 @@ from openai import AsyncOpenAI
 from .base import BaseLLM
 from .answer import LLMAnswer
 from src.observability.tracing import wrap_openai
-from src.observability.business_usage import observe, enabled, new_call, safe_model, tokens, submit
+from src.observability.business_usage import observe, enabled, new_call, capture_response, finish
 
 
 class OpenAIChatLLM(BaseLLM):
@@ -71,11 +71,7 @@ class OpenAIChatLLM(BaseLLM):
             )
             async for chunk in stream:
                 if event:
-                    event['modelId'] = safe_model(getattr(chunk, 'model', None)) or event['modelId']
-                    usage = getattr(chunk, 'usage', None)
-                    if usage is not None:
-                        event['inputTokens'] = tokens(getattr(usage, 'prompt_tokens', None))
-                        event['outputTokens'] = tokens(getattr(usage, 'completion_tokens', None))
+                    capture_response(event, chunk)
                 if chunk.choices and chunk.choices[0].delta.content:
                     yield chunk.choices[0].delta.content
             completed = True
@@ -89,5 +85,4 @@ class OpenAIChatLLM(BaseLLM):
             if event:
                 if completed:
                     event['status'], event['errorType'] = 'success', None
-                event['latencyMs'] = min(1000000000, max(0, round((time.perf_counter() - started) * 1000)))
-                submit(event)
+                finish(event, started)

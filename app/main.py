@@ -22,6 +22,7 @@ from src.knowledge.service import KnowledgeService
 from src.chat.service import LLMQueryRewriter
 from src.observability.http import request_log_middleware
 from src.security.rate_limit import RedisRateLimiter, enforce_limit
+from src.observability.business_usage import configured as business_usage_configured, start_sender as start_business_usage_sender
 
 
 class AskRequest(BaseModel):
@@ -36,6 +37,9 @@ class ChatRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     rag_core = await build_rag_core()
+
+    if business_usage_configured():
+        start_business_usage_sender()
 
     app.state.rag_core = rag_core
     app.state.query_rewriter = LLMQueryRewriter(rag_core.llm, max_turns=5)
